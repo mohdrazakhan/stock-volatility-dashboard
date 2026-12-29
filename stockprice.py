@@ -8,7 +8,7 @@ Runs:
 - GARCH(1,1) Volatility Modeling & Forecasting
 - Regime Change Point Detection (PELT & Binary Segmentation)
 - Dynamic Multi-Crisis Management (Add, Remove, and Compare any Crisis Windows)
-- Statistical Crisis Comparison (Welch's T-Test & Mann-Whitney U Test between any two crises)
+- Statistical Crisis Comparison (Welch's T-Test, Mann-Whitney U & Newey-West HAC Test between any two crises)
 
 Run with:
     streamlit run stockprice.py
@@ -22,6 +22,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import ruptures as rpt
+import statsmodels.api as sm
 import streamlit as st
 from arch import arch_model
 from scipy import stats
@@ -283,7 +284,7 @@ def run_dynamic_crisis_comparison(
     crisis_b_name: str,
     crisis_b_dates: Tuple[pd.Timestamp, pd.Timestamp],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Execute Welch's T-Test and Mann-Whitney U Test comparing any two crisis windows."""
+    """Execute Welch's T-Test, Mann-Whitney U, and Newey-West HAC tests comparing any two crisis windows."""
     c_a_start, c_a_end = crisis_a_dates
     c_b_start, c_b_end = crisis_b_dates
 
@@ -316,6 +317,17 @@ def run_dynamic_crisis_comparison(
             t_stat, t_pval = ttest_ind(v_a, v_b, equal_var=False)
             u_stat, u_pval = mannwhitneyu(v_a, v_b, alternative="two-sided")
 
+            # Newey-West HAC regression test for difference in means (accounts for autocorrelation)
+            y_combined = np.concatenate([v_a, v_b])
+            dummy_a = np.concatenate([np.ones(len(v_a)), np.zeros(len(v_b))])
+            X_design = sm.add_constant(dummy_a)
+            nw_lags = max(1, int(np.floor(4 * (len(y_combined) / 100) ** (2 / 9))))
+            hac_model = sm.OLS(y_combined, X_design).fit(
+                cov_type="HAC", cov_kwds={"maxlags": nw_lags}
+            )
+            nw_t_stat = hac_model.tvalues[1]
+            nw_p_val = hac_model.pvalues[1]
+
             mean_a, mean_b = np.mean(v_a), np.mean(v_b)
             med_a, med_b = np.median(v_a), np.median(v_b)
 
@@ -341,6 +353,10 @@ def run_dynamic_crisis_comparison(
                     "Mann-Whitney U": u_stat,
                     "U-Test p-val": u_pval,
                     "U-Test Sig (p<0.05)": "Yes" if u_pval < 0.05 else "No",
+                    "NW Lags": nw_lags,
+                    "NW HAC t-stat": nw_t_stat,
+                    "NW HAC p-val": nw_p_val,
+                    "NW HAC Sig (p<0.05)": "Yes" if nw_p_val < 0.05 else "No",
                     "Higher Period": higher_crisis,
                 }
             )
@@ -1030,9 +1046,10 @@ def main() -> None:
                 render_mobile_chart(fig_mbar, height=360)
 
             st.markdown("---")
-            st.markdown("#### ⚔️ Head-to-Head Hypothesis Testing (Welch's T-Test & Mann-Whitney U)")
+            st.markdown("#### ⚔️ Head-to-Head Hypothesis Testing (Welch's T-Test, Mann-Whitney U & Newey-West HAC)")
             st.caption(
-                "Select any two crisis windows to statistically test differences in volatility distributions."
+                "Select any two crisis windows to statistically test differences in volatility distributions. "
+                "Newey-West HAC adjusts standard errors for heteroskedasticity and autocorrelation."
             )
 
             crisis_keys = list(active_crises.keys())
@@ -1096,6 +1113,8 @@ def main() -> None:
                                     "T-Test p-val": "{:.4e}",
                                     "Mann-Whitney U": "{:,.0f}",
                                     "U-Test p-val": "{:.4e}",
+                                    "NW HAC t-stat": "{:.3f}",
+                                    "NW HAC p-val": "{:.4e}",
                                 }
                             ),
                             use_container_width=True,
